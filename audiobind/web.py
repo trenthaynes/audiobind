@@ -3873,10 +3873,10 @@ def cover_tile(unit, big: bool = False) -> str:
     return f'<div class="{cls}"><span class="ab-cov-ini" aria-hidden="true">{initials}</span>{img}</div>'
 
 
-def status_pill(status: str) -> str:
+def status_pill(status: str, label: str = "") -> str:
     """The one status pill a book carries (row, card and book window)."""
     name = (status or "").lower()
-    word = STATUS_DOTS.get(name, (name.capitalize() or "Unknown",))[0]
+    word = label or STATUS_DOTS.get(name, (name.capitalize() or "Unknown",))[0]
     return f'<span class="pill {_attr(name or "unknown")}"><span class="pdot"></span>{_html(word)}</span>'
 
 
@@ -7883,6 +7883,11 @@ def render_settings(state, tab: str = "") -> str:
             hint=OUTPUT_FORMAT_HINT,
         )
     )
+    if CONFIG.bookorbit_handoff:
+        fields["output_format"] = (
+            '<p class="ab-ov-why">BookOrbit handoff is on. Single playable files are copied as-is. '
+            'MP3s and books with multiple audio files become one M4B.</p>'
+        )
     fields["auto_convert"] = (
         _setting_select(
             "auto_convert",
@@ -8273,6 +8278,29 @@ def _detail_dict(unit) -> dict:
     return loads_dict(unit.detail)
 
 
+def handoff_outcome(unit, detail: dict) -> str:
+    """One outcome for the queue and the first screen of the book's details."""
+    if not detail.get("bookorbit_handoff"):
+        return ""
+    action = detail.get("action")
+    if unit.status == "converted":
+        if action == "copy":
+            return "Copied as-is · already a single playable file"
+        tracks = f"{unit.files} tracks" if unit.files > 1 else "MP3"
+        chapters = f"{unit.chapters} chapter{'s' if unit.chapters != 1 else ''}"
+        return f"Converted {tracks} to one M4B · {chapters}"
+    if unit.status == "ready":
+        return "Would copy as-is" if action == "copy" else "Would convert to one M4B"
+    if unit.status == "review" and (
+        unit.note.startswith(("The source has no readable audio", "BookOrbit does not index", "Copy is ready",
+                              "Output collision:", "Multiple album titles"))
+    ):
+        return unit.note.split("; ", 1)[0]
+    if unit.status == "held" and (detail.get("match") or {}).get("narrator_conflict"):
+        return "Narrator differs from the catalog edition"
+    return ""
+
+
 #: the plain word for a confidence tier, as the details rail prints it ("Low · 42%")
 MATCH_WORDS = {"HIGH": "High", "MEDIUM": "Medium", "LOW": "Low", "COLLECTION": "Collection",
                "NONE": "No match"}
@@ -8497,12 +8525,15 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
         units = [u for u in units if u.path not in queued]
 
     attention = view == "attention"
+    finished_label = "Finished" if CONFIG.bookorbit_handoff else "Converted"
     # the heading names the view, so clicking Needs you visibly lands somewhere; the count lives in
     # the status filter only (LIBRARY-REDESIGN)
     if attention:
         view_heading = "Needs your review"
     elif view == "all":
         view_heading = "Library"
+    elif view == "converted":
+        view_heading = finished_label
     else:
         view_heading = _html(STATUS_CHIP_LABELS.get(view, view.capitalize()))
 
@@ -8526,7 +8557,7 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
     for name in ordered:
         visible = visible_counts.get(name, 0)
         if visible > 0 or view == name:
-            label = STATUS_CHIP_LABELS.get(name, name.capitalize())
+            label = finished_label if name == "converted" else STATUS_CHIP_LABELS.get(name, name.capitalize())
             options.append(status_option(name, label, max(0, visible)))
     options.append(status_option("all", "All", visible_total))
     status_options = "".join(options)
@@ -8546,7 +8577,9 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
 
     # table
     columns = COLUMNS
-    if view == "converted":
+    if CONFIG.bookorbit_handoff:
+        columns = tuple(column for column in COLUMNS if column[0] != "tier")
+    elif view == "converted":
         columns = (COLUMNS[0], ("tier", "Match", "min(450px,36vw)", ""))
     # the table renderer's columns: cover, Book, Status, the rest, actions (LIBRARY-REDESIGN:
     # status is a column; the series cell exists for the list renderer and has no table column)
@@ -8935,14 +8968,19 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             f'data-path="{_attr(unit.path)}" data-title="{_attr(unit.title or unit.path)}"'
             f"{delete_source_attr}>{delete_label}</button></div>"
         )
+        copied = CONFIG.bookorbit_handoff and unit.status == "converted" and data.get("action") == "copy"
+        shown_status = "Copied" if copied else ""
+        header_match = ""
+        if not CONFIG.bookorbit_handoff:
+            header_match = f'<span class="ab-bw-match"{match_attr}>{match_html}</span>'
         head = (
             '<header class="ab-bw-head">'
             + cover_tile(unit, big=True)
             + '<div class="ab-bw-headmain">'
             + f'<h2 class="ab-bw-title">{_html(unit.title or unit.path)}</h2>'
             + f'<p class="ab-bw-author">{_html(unit.author or "") or DASH}</p>'
-            + f'<p class="ab-bw-pills">{status_pill(unit.status)}'
-            + f'<span class="ab-bw-match"{match_attr}>{match_html}</span></p>'
+            + f'<p class="ab-bw-pills">{status_pill(unit.status, shown_status)}'
+            + header_match + "</p>"
             + actions_row
             + "</div></header>"
         )
@@ -8951,7 +8989,7 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
         # on the evidence that explains it. A converted or ready book opens on Overview, which is
         # about the book itself.
         needs_match = unit.status in NEEDS_MATCH_STATUSES
-        first = "match" if needs_match else "overview"
+        first = "match" if needs_match and not CONFIG.bookorbit_handoff else "overview"
         tablist = (
             '<div class="ab-bw-tabs" role="tablist" aria-label="Book details">'
             + "".join(
@@ -8984,7 +9022,15 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             '<button type="button" class="ab-syn-more" hidden onclick="abSynMore(this)">Show more</button>'
             "</div>"
         ).format(path=_attr(unit.path))
-        overview = conv_error + banner + synopsis + series_hook_html(series_shelf["by_path"].get(unit.path))
+        if CONFIG.bookorbit_handoff:
+            summary = handoff_outcome(unit, data) or why
+            overview = block(why_header, [_html(summary)])
+            if todo and not handoff_outcome(unit, data) and unit.status in ("review", "held", "failed"):
+                overview += block("Next step", [_html(todo)])
+            overview += conv_error + synopsis
+        else:
+            series_hook = series_hook_html(series_shelf["by_path"].get(unit.path))
+            overview = conv_error + banner + synopsis + series_hook
         match = (
             toprow
             + '<div class="ab-detail-match" tabindex="-1" aria-label="The Audible match">'
@@ -9021,10 +9067,15 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
         # one short reason per row, the numbers beside it; the full sentence on hover
         why_html = ""
         _key, why_label = short_reason(unit.status, unit.confidence or "", unit.note, detail_data)
-        if why_label:
+        outcome = handoff_outcome(unit, detail_data) if CONFIG.bookorbit_handoff else ""
+        if outcome:
+            why_html = f'<div class="ab-why">{_html(outcome)}</div>'
+        elif why_label:
             why, _todo = explain(unit.status, unit.confidence or "", unit.note, detail_data, tier=tier)
             numbers = reason_numbers(unit.status, unit.confidence or "", unit.note, detail_data)
-            sub = f'<span class="ab-why-sub">{_html(numbers)}</span>' if numbers else ""
+            sub = ""
+            if numbers and not CONFIG.bookorbit_handoff:
+                sub = f'<span class="ab-why-sub">{_html(numbers)}</span>'
             why_html = (
                 f'<div class="ab-why" title="{_attr(why)}"><span class="ab-why-l">{_html(why_label)}</span>{sub}</div>'
             )
@@ -9040,7 +9091,14 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
         unit_overrides = overrides_by_path.get(unit.path, {})
         series = series_label(detail_data, unit_overrides)
         series_name = overrides_mod.series_of(detail_data.get("match"), unit_overrides)[0]
-        why_cell = f'<td class="ab-whycell">{why_html}</td>' if view != "converted" else ""
+        show_why = CONFIG.bookorbit_handoff or view != "converted"
+        why_cell = f'<td class="ab-whycell">{why_html}</td>' if show_why else ""
+        match_column = ""
+        if not CONFIG.bookorbit_handoff:
+            match_column = f'<td class="ab-match"{match_attr}>{match_html}</td>'
+        status_html = status_pill(unit.status)
+        if CONFIG.bookorbit_handoff and unit.status == "converted" and detail_data.get("action") == "copy":
+            status_html = status_pill(unit.status, "Copied")
         # LIBRARY-REDESIGN: one row, three renderers (grid / list / table are CSS on #ab-books). The
         # row opens the book window; its kebab is the only control in the reading path.
         # f-strings only: titles and paths come from folder names and the catalog
@@ -9057,9 +9115,9 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             f"{row_src_badge}</span>"
             f'<span class="ab-bauthor">{_html(unit.author or "") or DASH}</span></td>'
             f'<td class="ab-seriescell">{_html(series) or DASH}</td>'
-            f'<td class="ab-statuscell">{status_pill(unit.status)}</td>'
+            f'<td class="ab-statuscell">{status_html}</td>'
             f'{why_cell}'
-            f'<td class="ab-match"{match_attr}>{match_html}</td>'
+            f'{match_column}'
             f'<td class="ab-actcol">{kebab_menu(unit)}</td></tr>'
         )
 

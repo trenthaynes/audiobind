@@ -21,7 +21,7 @@ from . import absscan, catalog, catalog_index, encode, hardcover, ingest, librar
 from . import overrides as overrides_mod
 from .config import CONFIG, effective_auto_tiers, effective_val
 from .control import CONTROL, Stopped
-from .probe import ProbeTimeout, probe, probe_tags
+from .probe import ProbeTimeout, probe, probe_chapters, probe_tags
 from .state import PIN_SOURCE_DOWNLOAD, SOURCE_INGEST, WRITER_BUSY, State, UnitState, WriterBusy
 from .units import (
     AUDIO_EXT,
@@ -40,6 +40,7 @@ CONVERT_LOCK = threading.Lock()
 #: Audit.name_source values, recorded in the detail's match block
 NAME_SOURCE_FOLDER = "folder"
 NAME_SOURCE_EMBEDDED = "embedded"
+BOOKORBIT_AUDIO_EXT = {".m4b", ".m4a", ".flac", ".ogg", ".opus"}
 
 
 class SourceContainmentError(ValueError):
@@ -194,6 +195,7 @@ class Audit:
     #: Q-B12: the Audnex record convert_unit fetched for this match (before the overrides), so the
     #: recorded series is the one the tags were written from; None when it never asked
     audnex: dict | None = None
+    local_book: dict | None = None
     #: PROVENANCE: "download" when the pin is the ASIN the app itself fetched for the wishlist; "" otherwise
     pin_source: str = ""
     #: set (to the note) when the catalogue could not be reached for a download pin: retried, never held
@@ -250,7 +252,7 @@ def audit_unit(unit: BookUnit, asin_override: str = "", pin_failures: int = 0, p
             audit.channels.add(str(info.channels))
         if info.sample_rate:
             audit.sample_rates.add(str(info.sample_rate))
-        if not info.ok:
+        if not info.ok or (CONFIG.bookorbit_handoff and not info.codec):
             audit.unreadable += 1
     # a total with an unmeasured file in it is not the book's length: unknown (0), the same as when
     # nothing could be read, rather than a short figure that matching and the runtime check would use
@@ -264,6 +266,18 @@ def audit_unit(unit: BookUnit, asin_override: str = "", pin_failures: int = 0, p
         except OSError:
             continue  # removed since the folder was listed: left out, never a failed scan
     audit.src_mb = round(src_bytes / 1e6, 1)
+
+    if CONFIG.bookorbit_handoff and unit.n_files == 1:
+        source = Path(unit.files[0])
+        if source.suffix.lower() != ".mp3" and "mp3" not in audit.codecs:
+            if audit.unreadable:
+                audit.notes.append("The source has no readable audio")
+            elif source.suffix.lower() not in BOOKORBIT_AUDIO_EXT:
+                audit.notes.append(f"BookOrbit does not index single {source.suffix.upper()} files")
+            else:
+                audit.action = "copy"
+                audit.local_book = local_book(unit)
+            return audit
 
     audit.match = matching.match_unit(
         unit, asin_override, local_hours=audit.hours, pin_failures=pin_failures,
@@ -562,6 +576,47 @@ def _chapter_plan(unit: BookUnit, asin: str, audit: Audit) -> encode.ChapterPlan
     )
 
 
+def local_book(unit: BookUnit, tags: dict | None = None) -> dict:
+    """Metadata from the recording itself, with the existing path guesses as fallbacks."""
+    if tags is None:
+        tags = probe_tags(media_path(unit, unit.files[0]))
+    title = tags.get("album") or (tags.get("title") if unit.n_files == 1 else "")
+    authors = library.author_names([tags.get("album_artist") or tags.get("artist") or unit.author_guess])
+    series = tags.get("series") or tags.get("show") or ""
+    return {
+        "title": title or unit.title_guess or unit.name,
+        "authors": [{"name": author} for author in authors],
+        "narrators": [{"name": name} for name in library.author_names([narrator_from_tags(tags)])],
+        "seriesPrimary": {
+            "name": series,
+            "position": tags.get("series-part") or tags.get("series_part") or tags.get("episode_id") or "",
+        },
+        "description": tags.get("description") or tags.get("comment") or "",
+        "releaseDate": tags.get("date") or "",
+    }
+
+
+def copy_ready_book(audit: Audit, work_dir: Path, cancelled, heartbeat) -> encode.EncodeResult:
+    source = Path(media_path(audit.unit, audit.unit.files[0]))
+    staged = work_dir / f"output{source.suffix.lower()}"
+    before = file_identity(source)
+    next_heartbeat = time.monotonic()
+    with source.open("rb") as reader, staged.open("wb") as writer:
+        while block := reader.read(4 * 1024 * 1024):
+            if cancelled and cancelled():
+                raise Stopped()
+            writer.write(block)
+            if heartbeat and time.monotonic() >= next_heartbeat:
+                heartbeat()
+                next_heartbeat = time.monotonic() + 5
+    size = staged.stat().st_size
+    if before is None or file_identity(source) != before or size != before[0]:
+        raise OSError("The source changed during the copy; retry when it is complete")
+    chapters = probe_chapters(staged)
+    duration = audit.durations[audit.unit.files[0]]
+    return encode.EncodeResult(staged, duration, size, len(chapters), "as downloaded")
+
+
 def _single_aac_mp4(unit: BookUnit, codecs: set[str]) -> bool:
     """One AAC file already in an MP4 container: the only source a remux (``-c:a copy``) can take."""
     return (
@@ -677,20 +732,28 @@ def convert_unit(audit: Audit, log=print, cancelled=None, heartbeat=None, reenco
 
 def _convert_unit(audit, log, cancelled, heartbeat, reencode, at, state, replace: bool = False):
     unit, match = audit.unit, audit.match
-    if not match.product:
+    if not match.product and audit.local_book is None:
         raise ValueError("cannot convert without a catalog match")
 
-    book = catalog.book(match.asin)
+    book = audit.local_book if audit.local_book is not None else catalog.book(match.asin)
     audit.audnex = book
     # the operator's corrections are written into the catalog payload before anything reads it,
     # so tags, metadata.json and the filing layout all agree with what the panel shows
     book = overrides_mod.apply(book, audit.overrides)
     series = (book.get("seriesPrimary") or {}).get("name", "")
     sequence = str((book.get("seriesPrimary") or {}).get("position", "") or "")
-    authors = [a.get("name") for a in (book.get("authors") or []) if a.get("name")] or match.product.authors
-    title = book.get("title") or match.product.title
+    authors = [a.get("name") for a in (book.get("authors") or []) if a.get("name")]
+    if not authors and match.product:
+        authors = match.product.authors
+    title = book.get("title") or (match.product.title if match.product else unit.name)
 
-    formats = encode.formats_for(effective_val("output_format"))
+    copying = audit.action == "copy"
+    if copying:
+        formats = [Path(unit.files[0]).suffix.lower().lstrip(".")]
+    elif CONFIG.bookorbit_handoff:
+        formats = ["m4b"]
+    else:
+        formats = encode.formats_for(effective_val("output_format"))
     # the first format is the book's main file: the unit's output
     if at is None:
         paths = {fmt: library.m4b_path(series, authors, title, sequence, ext=fmt) for fmt in formats}
@@ -743,6 +806,20 @@ def _convert_unit(audit, log, cancelled, heartbeat, reencode, at, state, replace
         CONTROL.begin_unit(unit.state_key, title)
         CONTROL.set_heartbeat(heartbeat)
         try:
+            if copying:
+                result = copy_ready_book(audit, work_dir, cancelled, heartbeat)
+                if cancelled is not None and cancelled():
+                    return None
+                with state.publication_lock():
+                    _recover_publications(state)
+                    if state.publication_quarantine(unit.state_key):
+                        return None
+                    if publication_folder_quarantined(state, out_path.parent):
+                        audit.output_collision = "The output folder has a quarantined publication."
+                        return None
+                    return _publish_recorded(
+                        state, audit, todo, {formats[0]: result}, paths, book, [], result.duration, log
+                    )
             # one chapter plan (one ffprobe per file) shared by the encoder and metadata.json
             plan = _chapter_plan(unit, match.asin, audit)
             results = {}
@@ -950,9 +1027,9 @@ def _publish_recorded(state: State, audit: Audit, formats: list[str], results: d
     writes = [destinations[fmt] for fmt in formats]
     if any(result.cover is not None for result in results.values()):
         writes.append(cover)
-    if not meta.is_symlink():
+    if audit.action != "copy" and not meta.is_symlink():
         writes.append(meta)
-    else:
+    elif audit.action != "copy":
         log(f"  metadata.json skipped: {meta} is a symlink")
     _refuse_uncontained([*destinations.values(), cover, meta])
     before = _publication_snapshot(folder / primary.name)
@@ -1088,7 +1165,7 @@ def _published_edition(row: UnitState) -> tuple[dict, str]:
 
 def _publication_snapshot(primary: Path) -> dict:
     audio = [primary.with_suffix(f".{fmt}") for fmt in encode.formats_for("M4B + MP3")]
-    paths = [*audio, primary.with_name("cover.jpg"), primary.with_name("metadata.json")]
+    paths = [primary, *audio, primary.with_name("cover.jpg"), primary.with_name("metadata.json")]
     return {str(path): _publication_identity(path) for path in paths}
 
 
@@ -1097,6 +1174,8 @@ def _output_collision(state: State, audit: Audit, paths, snapshot: dict) -> str:
     output, asin = _published_edition(row) if row else ({}, "")
     folder = next(iter(paths)).parent.resolve()
     owned = asin == audit.match.asin and bool(asin) and Path(output["path"]).parent.resolve() == folder
+    if CONFIG.bookorbit_handoff and audit.local_book is not None and row and not asin:
+        owned = bool(output and _manifest_files(output) and Path(output["path"]).parent.resolve() == folder)
     manifest = _manifest_files(output) if owned else None
     ids = manifest or {}
     # AB-OWN-OUTPUT: a row written before the manifest existed still records the file's name and
@@ -1114,7 +1193,7 @@ def _output_collision(state: State, audit: Audit, paths, snapshot: dict) -> str:
 
     def collision(path):
         return (f"Output collision: {path.name} already exists, but Audiobind cannot verify "
-                f"that it belongs to this book and edition ({audit.match.asin}). "
+            "that it belongs to this book and edition. "
                 "Review the existing file before trying again.")
 
     for path in paths:
@@ -1348,12 +1427,15 @@ def _record_row(
     unmeasured: bool = False,
 ) -> UnitState:
     custom = overrides_mod.normalise(audit.overrides)
+    local = audit.local_book or {}
+    local_author = next((author["name"] for author in local.get("authors", [])), audit.unit.author_guess)
     detail_data = (
         {
             # a manual re-check (retry or edition selection) that still needs a decision
             # tells the status page to re-open this book's panel with the reason
             "reopen": bool(reopen),
             "action": audit.action,
+            **({"bookorbit_handoff": True} if CONFIG.bookorbit_handoff else {}),
             "hours": audit.hours,
             "match": {
                 "asin": audit.match.asin,
@@ -1471,7 +1553,8 @@ def _record_row(
         asin=audit.match.asin,
         title=(
             custom.get("title")
-            or (audit.match.product.title if audit.match.product else audit.unit.title_guess)
+            or (audit.match.product.title if audit.match.product else
+                local.get("title") or audit.unit.title_guess)
         ),
         author=(
             custom["authors"][0]
@@ -1479,7 +1562,7 @@ def _record_row(
             else (
                 audit.match.product.authors[0]
                 if audit.match.product and audit.match.product.authors
-                else audit.unit.author_guess
+                else local_author
             )
         ),
         hours=audit.hours,
@@ -1709,7 +1792,14 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
         f"{audit.match.product.title if audit.match.product else '-'}"
     )
 
-    if audit.catalogue_unreachable:
+    if CONFIG.bookorbit_handoff and audit.action == "copy":
+        if kept_conversion(state, unit) and not reencode:
+            log("  already in the output library")
+        elif effective_auto_tiers() or force:
+            convert()
+        else:
+            rec("review", note="Copy is ready; automatic processing is off")
+    elif audit.catalogue_unreachable:
         log(f"  retry later: {audit.catalogue_unreachable}")
         prev = state.get(unit.state_key)
         if not (prev and prev.status == "converted"):
@@ -1725,7 +1815,27 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
     elif not force and audit.unreadable and audit.action in ("merge+convert", "convert", "remux"):
         log(f"  skipping: {audit.unreadable} unreadable source file(s) - fix the source first")
         rec("review", note=f"{audit.unreadable} unreadable source file(s); not converted")
-    elif force and audit.match.product:
+    elif (CONFIG.bookorbit_handoff and not audit.match.product and not asin_override
+          and not audit.unreadable and audit.confidence == "NONE" and not audit.match.rejected
+          and (unit.n_files > 1 or Path(unit.files[0]).suffix.lower() == ".mp3" or "mp3" in audit.codecs)
+          and (effective_auto_tiers() or force)):
+        try:
+            source_tags = [probe_tags(media_path(unit, path)) for path in unit.files]
+        except SourceContainmentError as exc:
+            rec("review", note=str(exc))
+            state.heartbeat()
+            return audit
+        albums = {norm(tags["album"]) for tags in source_tags if tags.get("album")}
+        if len(albums) > 1:
+            rec("review", note="Multiple album titles in this folder; confirm the files belong to one book")
+        else:
+            audit.local_book = local_book(unit, source_tags[0])
+            audit.action = "merge+convert" if unit.n_files > 1 else "convert"
+            audit.notes.insert(0, "Source metadata used; no catalog edition was selected")
+            convert()
+    elif force and audit.match.product and not (CONFIG.bookorbit_handoff and unit.n_files == 1
+                                                and "mp3" not in audit.codecs
+                                                and Path(unit.files[0]).suffix.lower() != ".mp3"):
         log("  forced by operator - converting regardless of tier/hold")
         convert()
     elif (audit.action in ("merge+convert", "convert", "remux") and audit.confidence in effective_auto_tiers()

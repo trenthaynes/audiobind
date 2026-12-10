@@ -165,7 +165,8 @@ def plan_chapters(
     """
     if durations is None or set(durations) != set(unit.files):
         durations, codecs, channels, sample_rates = _probe_sources(unit)
-    chapters, source = build_chapters(catalog.chapters(asin), sum(durations.values()), unit, durations)
+    catalog_chapters = [] if CONFIG.bookorbit_handoff and not asin else catalog.chapters(asin)
+    chapters, source = build_chapters(catalog_chapters, sum(durations.values()), unit, durations)
     return ChapterPlan(chapters=chapters, source=source, durations=durations, codecs=codecs,
                        channels=channels, sample_rates=sample_rates)
 
@@ -417,6 +418,9 @@ def write_ffmetadata(path: Path, book: dict, match, chapters: list[dict]) -> dic
         "narrator": "; ".join(narrators),
         "series": series,
     }
+    if CONFIG.bookorbit_handoff:
+        tags["show"] = series_primary.get("name") or ""
+        tags["episode_id"] = str(series_primary.get("position") or "")
 
     lines = [";FFMETADATA1"]
     for key, value in tags.items():
@@ -923,7 +927,8 @@ def _encode(unit, match, book, work_dir, out_path, log, copy_audio, plan, fmt, p
     tags = write_ffmetadata(metadata_file, book, match, chapters)
 
     cover_file = work_dir / "cover.jpg"
-    has_cover = catalog.download(catalog.cover_url(book, match.asin), str(cover_file))
+    cover_url = "" if CONFIG.bookorbit_handoff and not match.asin else catalog.cover_url(book, match.asin)
+    has_cover = catalog.download(cover_url, str(cover_file))
     log(f"  cover: {'ok' if has_cover else 'not found'}")
 
     temp_out = work_dir / f"output.{fmt}"

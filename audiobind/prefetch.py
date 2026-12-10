@@ -23,6 +23,7 @@ import threading
 from pathlib import Path
 
 from . import catalog, matching
+from .config import CONFIG
 from .control import CONTROL
 from .units import BookUnit
 
@@ -102,7 +103,7 @@ class Prefetcher:
 
     def schedule(self, state, unit: BookUnit | None) -> bool:
         """Start a lookahead for ``unit``. False when one is already running or there is nothing."""
-        if unit is None:
+        if unit is None or CONFIG.bookorbit_handoff:
             return False
         with self._lock:
             if self._running:

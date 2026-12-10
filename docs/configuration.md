@@ -12,6 +12,7 @@
 | `STATE_DIR` | `/config` | SQLite manifest + `audit.csv` |
 | `LOG_FILE` | `<STATE_DIR>/audiobind.log` | Rotating log file (5 MB x 3 backups) written alongside stdout, so it survives a container recreate. Set to an empty string to turn the file log off. An unwritable path logs one warning and carries on with stdout only |
 | `AUTO_CONVERT` | `high` | `high`, `medium` or `off` |
+| `BOOKORBIT_HANDOFF` | `false` | Convert multi-file books or MP3s to one M4B. Copy supported single-file audiobooks unchanged. Show the outcome in the queue. |
 | `SCAN_INTERVAL_MIN` | `30` | Poll interval |
 | `OUTPUT_FORMAT` | `M4B` | `M4B`, `MP3` or `M4B + MP3`: what each book is published as (also in Settings). See [Output format](#output-format) |
 | `AUDIO_BITRATE` | `128k` | Minimum AAC bitrate. A source that is already richer keeps its own bitrate (256k mp3 stays 256k); everything is capped at 320k |
@@ -124,6 +125,13 @@ The Library settings show a short explanation next to each control. Open **Match
 player compatibility** below the controls for more about automatic matching and chapter support.
 
 ## Output format
+
+With `BOOKORBIT_HANDOFF=true`, use separate input and output folders and mount the output read-only in
+BookOrbit. Ready single M4B, M4A, FLAC, Ogg and Opus files are copied byte for byte. Multi-file books
+and MP3s use M4B output regardless of `OUTPUT_FORMAT`. Confident catalog matches still supply
+metadata and chapter timings. When no edition is matched or pinned, conversion can use source tags and
+embedded chapters, then one chapter per track as a fallback. Uncertain editions and collections still
+go to review. Start with a small folder and `DRY_RUN=true` to check the result before enabling writes.
 
 Every book is one file. By default that is an `.m4b`. Set `OUTPUT_FORMAT` (or Settings > Output
 format) to `MP3` for one `.mp3` per book with the chapters, tags and cover embedded, or to
