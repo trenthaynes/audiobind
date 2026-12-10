@@ -13,6 +13,12 @@ docker build -t audiobind:dev .
 Any change that can move a match must pass the match-test programme: see
 [match-testing.md](match-testing.md).
 
+For faster local feedback, run `python scripts/test-parallel.py`. Use `--jobs 4` to limit
+concurrency, or pass a quoted filename glob such as `'test_pipeline*.py'` to select modules.
+The runner isolates each module in a Python process, reports failing module output, and exits
+nonzero on a failure. Keep running the normal suite for the final check because separate processes
+do not expose state that leaks from one test module to another.
+
 ## Folder naming
 
 A bare volume folder such as `Author/Series/Book 3` uses the parent as title and series,
