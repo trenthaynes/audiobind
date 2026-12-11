@@ -1844,9 +1844,9 @@ function abSaveMeta(btn) {
 
 function abSearchOpenLibrary(btn) {
   const panel = btn.closest('.ab-edit');
-  const title = panel.querySelector('[data-field="title"]').value.trim()
-    || panel.querySelector('[data-field="title"]').placeholder;
-  const author = panel.querySelector('[data-field="authors"]').value.trim();
+  const title = panel.querySelector('input[data-field="title"]').value.trim()
+    || panel.querySelector('input[data-field="title"]').placeholder;
+  const author = panel.querySelector('input[data-field="authors"]').value.trim();
   const results = panel.querySelector('.ab-ol-results');
   results.textContent = 'Searching…';
   fetch('/api/unit', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -1869,9 +1869,9 @@ function abSearchOpenLibrary(btn) {
         button.type = 'button';
         button.textContent = [item.title, item.authors.join('; '), item.date].filter(Boolean).join(' · ');
         button.onclick = () => {
-          panel.querySelector('[data-field="title"]').value = item.title;
-          panel.querySelector('[data-field="authors"]').value = item.authors.join('; ');
-          panel.querySelector('[data-field="date"]').value = item.date;
+          panel.querySelector('input[data-field="title"]').value = item.title;
+          panel.querySelector('input[data-field="authors"]').value = item.authors.join('; ');
+          panel.querySelector('input[data-field="date"]').value = item.date;
           panel.querySelector('.ab-fb').textContent = 'Book selected. Review the fields, then save metadata.';
         };
         row.appendChild(button);
@@ -1880,7 +1880,7 @@ function abSearchOpenLibrary(btn) {
           coverButton.type = 'button';
           coverButton.textContent = 'Choose cover only';
           coverButton.onclick = () => {
-            panel.querySelector('[data-field="openlibrary_cover"]').value = item.cover_id;
+            panel.querySelector('input[data-field="openlibrary_cover"]').value = item.cover_id;
             panel.querySelector('.ab-fb').textContent = 'Cover selected. Save metadata to keep your choice.';
           };
           row.appendChild(coverButton);

@@ -1,12 +1,40 @@
 import json
+import shutil
+import subprocess
 import unittest
 import urllib.request
 from unittest.mock import patch
 
 from audiobind import openlibrary
+from audiobind import web
 
 
 class OpenLibraryTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "requires node")
+    def test_search_reads_inputs_instead_of_matching_lock_buttons(self):
+        start = web.SCRIPT.index("function abSearchOpenLibrary(btn)")
+        end = web.SCRIPT.index("// the lock chips", start)
+        script = web.SCRIPT[start:end]
+        harness = """
+const fields = {
+ 'input[data-field="title"]': {value:'Pushing Ice', placeholder:'wrong'},
+ 'input[data-field="authors"]': {value:'Alastair Reynolds'}
+};
+const output = {textContent:''};
+const panel = {dataset:{path:'ingest:book'}, querySelector(s) {
+  if (s === '.ab-ol-results') return output;
+  if (!fields[s]) throw Error('Incorrect selector: ' + s);
+  return fields[s];
+}};
+global.fetch = (_url, request) => {
+  const body = JSON.parse(request.body);
+  if (body.title !== 'Pushing Ice' || body.author !== 'Alastair Reynolds') throw Error('Wrong query');
+  return Promise.resolve({ok:true, json:() => Promise.resolve({results:[]})});
+};
+abSearchOpenLibrary({closest:() => panel});
+"""
+        subprocess.run(["node", "-e", script + harness], check=True, capture_output=True, text=True)
+
     def test_search_normalises_results_and_never_accepts_external_work_urls(self):
         answer = {"docs": [
             {"key": "/works/OL123W", "title": "A book", "author_name": ["An author"],
