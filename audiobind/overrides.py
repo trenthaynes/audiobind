@@ -14,7 +14,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 #: the fields the panel can edit; "authors" is a list, the rest are plain strings
-FIELDS = ("title", "authors", "narrator", "series", "series_index")
+FIELDS = ("title", "authors", "narrator", "series", "series_index", "publisher", "date", "description")
 #: one field cannot be allowed to become a 4 KB filename
 MAX_LENGTH = 300
 #: several authors or narrators in one input, separated by a semicolon
@@ -75,6 +75,9 @@ def apply(book: dict, data: dict) -> dict:
         merged["authors"] = [{"name": name} for name in data["authors"]]
     if data.get("narrator"):
         merged["narrators"] = [{"name": name} for name in split_names(data["narrator"])]
+    for field, key in (("publisher", "publisherName"), ("date", "releaseDate"), ("description", "description")):
+        if data.get(field):
+            merged[key] = data[field]
 
     if data.get("series") or data.get("series_index"):
         series = dict(merged.get("seriesPrimary") or {})
@@ -125,4 +128,7 @@ def describe(data: dict) -> dict:
         "narrator": data.get("narrator", ""),
         "series": data.get("series", ""),
         "series_index": data.get("series_index", ""),
+        "publisher": data.get("publisher", ""),
+        "date": data.get("date", ""),
+        "description": data.get("description", ""),
     }

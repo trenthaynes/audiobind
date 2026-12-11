@@ -1,6 +1,7 @@
 """Run the BookOrbit handoff against real short audio without using any catalog service."""
 
 import shutil
+import json
 import subprocess
 import tempfile
 import unittest
@@ -8,7 +9,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from audiobind import matching, pipeline, web
+from audiobind import catalog, matching, pipeline, web
+from audiobind.catalog import Product
 from audiobind.config import CONFIG
 from audiobind.control import CONTROL
 from audiobind.probe import probe_chapters, probe_tags
@@ -73,6 +75,34 @@ class BookOrbitHandoffTest(unittest.TestCase):
         self.assertEqual(Path(row.output).suffix, ".m4b")
         self.assertEqual(len(probe_chapters(row.output)), 1)
 
+    def test_local_only_rejects_catalog_and_uses_user_metadata(self):
+        source = self.track("book.mp3")
+        unit = BookUnit(str(self.source), "Trial Book", str(self.root),
+                        [Part("Trial Book", [str(source)])], rel_path="local")
+        self.state.set_overrides(unit.state_key, {
+            "title": "My Title", "authors": "My Author", "publisher": "My Publisher",
+            "description": "My Description", "date": "2020",
+        })
+        self.match.return_value = matching.Match(product=Product(
+            asin="B000WRONG1", title="Wrong title", authors=["Wrong author"], hours=1.0
+        ), confidence="HIGH")
+        with patch.object(catalog, "download", return_value=False) as download, \
+             patch.object(catalog, "chapters") as chapters:
+            pipeline.process_unit(self.state, unit, log=lambda _: None, force=True, manual=True, local_only=True)
+        chapters.assert_not_called()
+        self.assertTrue(all(call.args[0] == "" for call in download.call_args_list))
+        row = self.state.get(unit.state_key)
+        self.assertEqual(row.status, "converted", row.note)
+        tags = probe_tags(row.output)
+        self.assertEqual(tags["title"], "My Title")
+        self.assertEqual(tags["artist"], "My Author")
+        sidecar = json.loads(Path(row.output).with_name("metadata.json").read_text())
+        self.assertEqual(sidecar["publisher"], "My Publisher")
+        self.assertEqual(tags["date"][:4], "2020")
+        self.assertEqual(tags["description"], "My Description")
+        self.assertEqual(row.asin, "")
+        self.match.assert_not_called()
+
     def test_multiple_tracks_merge_and_keep_readable_series_tags(self):
         row = self.publish(self.track("01.m4a"), self.track("02.m4a"))
         self.assertEqual(row.status, "converted", row.note)
@@ -96,3 +126,22 @@ class BookOrbitHandoffTest(unittest.TestCase):
         self.assertEqual(row.status, "ready", row.note)
         self.assertEqual(web.handoff_outcome(row, web._detail_dict(row)), "Would copy as-is")
         self.assertFalse(CONFIG.output_root.exists())
+
+    def test_manual_conversion_uses_overrides_without_an_audible_match(self):
+        source = self.track("book.mp3")
+        unit = BookUnit(str(self.source), "Trial Book", str(self.root),
+                        [Part("Trial Book", [str(source)])], rel_path="manual")
+        self.state.set_overrides(unit.state_key, {
+            "title": "Correct Title", "authors": "Correct Author", "narrator": "Correct Narrator",
+            "series": "Correct Series", "series_index": "3",
+        })
+        self.match.return_value = matching.Match(rejected="No matching Audible edition")
+        pipeline.process_unit(self.state, unit, log=lambda _: None, force=True, manual=True)
+        row = self.state.get(unit.state_key)
+        self.assertEqual(row.status, "converted", row.note)
+        tags = probe_tags(row.output)
+        self.assertEqual(tags["title"], "Correct Title")
+        self.assertEqual(tags["artist"], "Correct Author")
+        self.assertEqual(tags["composer"], "Correct Narrator")
+        self.assertEqual((tags["show"], tags["episode_id"]), ("Correct Series", "3"))
+        self.assertEqual(len(probe_chapters(row.output)), 1)

@@ -1363,6 +1363,9 @@ function abUnitAction(btn, action) {
       return;
     }
     note = 'setting ASIN ' + body.asin + ' - re-checking…';
+  } else if (action === 'local_only') {
+    if (!confirm('Convert using your saved metadata and source chapters? Audible data will not be used.')) return;
+    note = 'queued - converting with your metadata…';
   } else if (action === 'force') {
     if (!confirm('Convert \\u201c' + abBookTitle(el.dataset.path) + '\\u201d anyway?\\n\\n' +
                  'This skips the checks that flagged the book (such as confidence or runtime) and ' +
@@ -8818,12 +8821,22 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             + field("narrator", "narrator(s)", "; ".join(match_data.get("narrators") or []))
             + field("series", "series", base_series)
             + field("series_index", "series index", base_seq)
+            + field("publisher", "publisher", "")
+            + field("date", "publication date", "")
+            + field("description", "description", "")
             + "</div>"
             + series_note_html
             + '<div class="ab-editbar">'
             '<button class="ab-save" data-enter onclick="abSaveMeta(this)">Save metadata</button>'
             '<span class="ab-fb" role="status"></span></div></div>'
         )
+        if CONFIG.bookorbit_handoff and not unit.asin:
+            editor = editor.replace(
+                '<h4>Metadata</h4>',
+                '<h4>Metadata</h4><p class="ab-hint">No Audible match is required. '
+                'Save your corrections, then select Convert.</p>',
+                1,
+            )
 
         # other editions the catalog search also scored highly, each one click to use
         editions_html = ""
@@ -8952,6 +8965,10 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
                 + '" data-replace-folder="' + _attr("" if folder in ("", ".") else folder)
                 + '" onclick="abUnitAction(this,\'replace\')">Replace and convert</button>'
             )
+        local_button = (
+            '<button type="button" onclick="abUnitAction(this,\'local_only\')">'
+            'Convert with my metadata</button>'
+        ) if CONFIG.bookorbit_handoff else ""
         actions_row = (
             '<div class="ab-bw-actions">'
             '<button type="button" title="Ask Audible about this book again and convert it if it passes your '
@@ -8960,7 +8977,7 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             "flagged it.\" onclick=\"abUnitAction(this,'force')\">Convert</button>"
             '<button type="button" title="Paste the exact Audible edition (its ASIN) for this book." '
             'onclick="abUseAsin(this)">Use this ASIN</button>'
-            + replace_button
+            + local_button + replace_button
             + redownload_button +
             '<button type="button" class="btn danger ab-bw-delete" '
             'title="Review what this delete will remove" '
@@ -9579,7 +9596,7 @@ def apply_manual_limits() -> None:
 
 
 def run_manual(state, unit, force: bool = False, slot=None, reencode: bool = False,
-               replace: bool = False, token: int | None = None) -> None:
+               replace: bool = False, token: int | None = None, local_only: bool = False) -> None:
     """A Retry / Choose the exact Audible edition / Convert anyway request, run off the request thread.
 
     The book leaves the queue however it ends - converted, still in review, held, a dry
@@ -9589,7 +9606,7 @@ def run_manual(state, unit, force: bool = False, slot=None, reencode: bool = Fal
     try:
         # reencode: only Convert anyway may encode a book that is already converted again
         process_unit(state=state, unit=unit, log=_log, force=force, manual=True,
-                     reencode=reencode, replace=replace)
+                     reencode=reencode, replace=replace, **({"local_only": True} if local_only else {}))
     except Exception:  # noqa: BLE001 - a background thread has nobody to raise to
         logging.getLogger("audiobind").exception("manual action for %s failed", unit.state_key)
     finally:
@@ -9644,9 +9661,10 @@ def _launch_manual(state, rel: str, action: str, unit, asin: str, slot, token: i
                     state.lock_fields(rel, {"asin"})
                 logging.getLogger("audiobind").info("manual %s requested for %s", started_action, rel)
                 started.set()
-                force = action in ("force", "replace")
+                force = action in ("force", "replace", "local_only")
                 run_manual(state, unit, force=force, reencode=force, slot=slot,
-                           replace=action == "replace", token=token)
+                           replace=action == "replace", token=token,
+                           **({"local_only": True} if action == "local_only" else {}))
         except Exception as exc:
             if started.is_set():
                 raise
@@ -11655,7 +11673,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(result).encode(), "application/json")
             return
 
-        if action not in ("retry", "force", "recheck", "set_asin", "replace"):
+        if action not in ("retry", "force", "recheck", "set_asin", "replace", "local_only"):
             self._send(400, b'{"error":"unknown action"}', "application/json")
             return
         # every manual action re-audits the book off the request thread: never stack one on a

@@ -221,7 +221,8 @@ class Audit:
         return matching.runtime_ok(self.hours, self.match.product.hours, effective_val("max_runtime_delta"))
 
 
-def audit_unit(unit: BookUnit, asin_override: str = "", pin_failures: int = 0, pin_source: str = "") -> Audit:
+def audit_unit(unit: BookUnit, asin_override: str = "", pin_failures: int = 0, pin_source: str = "",
+               local_only: bool = False) -> Audit:
     """Read-only assessment: durations, codecs, catalog match, what we would do.
 
     ``pin_failures``: how many checks in a row ``asin_override`` has had no catalog data (see
@@ -266,6 +267,11 @@ def audit_unit(unit: BookUnit, asin_override: str = "", pin_failures: int = 0, p
         except OSError:
             continue  # removed since the folder was listed: left out, never a failed scan
     audit.src_mb = round(src_bytes / 1e6, 1)
+
+    if local_only:
+        audit.action = "merge+convert" if unit.n_files > 1 else "convert"
+        audit.local_book = local_book(unit)
+        return audit
 
     if CONFIG.bookorbit_handoff and unit.n_files == 1:
         source = Path(unit.files[0])
@@ -593,6 +599,7 @@ def local_book(unit: BookUnit, tags: dict | None = None) -> dict:
         },
         "description": tags.get("description") or tags.get("comment") or "",
         "releaseDate": tags.get("date") or "",
+        "publisherName": tags.get("publisher") or "",
     }
 
 
@@ -1617,6 +1624,7 @@ def process_unit(
     reencode: bool = False,
     claims: provenance.Claims | None = None,
     replace: bool = False,
+    local_only: bool = False,
 ) -> Audit:
     """``claims``: this scan's claim map (provenance.Claims); one is made on demand when a caller
     (a manual re-check, the CLI) has none."""
@@ -1625,7 +1633,7 @@ def process_unit(
         return Audit(unit=unit, action="busy")
     try:
         with state.unit_writer(unit.state_key):
-            return _process_unit(state, unit, log, force, manual, reencode, claims, replace)
+            return _process_unit(state, unit, log, force, manual, reencode, claims, replace, local_only)
     except WriterBusy as exc:
         log(f"  {exc} - skipped")
         return Audit(unit=unit, action="busy")
@@ -1634,7 +1642,8 @@ def process_unit(
 
 
 def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, reencode: bool,
-                  claims: provenance.Claims | None = None, replace: bool = False) -> Audit:
+                  claims: provenance.Claims | None = None, replace: bool = False,
+                  local_only: bool = False) -> Audit:
     """Audit, then convert when the confidence tier and runtime check allow it.
 
     ``force`` is the operator saying "I looked at this, convert it anyway": the tier, the runtime
@@ -1764,6 +1773,7 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
             unit, asin_override,
             pin_failures=state.get_pin_failures(unit.state_key) if asin_override and not pin_source else 0,
             **({"pin_source": pin_source} if pin_source else {}),
+            **({"local_only": True} if local_only else {}),
         )
     except (SourceContainmentError, catalog.InvalidProduct) as exc:
         audit = Audit(unit=unit, notes=[str(exc)])
@@ -1792,7 +1802,15 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
         f"{audit.match.product.title if audit.match.product else '-'}"
     )
 
-    if CONFIG.bookorbit_handoff and audit.action == "copy":
+    if local_only:
+        if audit.unreadable:
+            rec("review", note="Source audio could not be read; nothing was converted")
+        elif unit.n_files == 1 and Path(unit.files[0]).suffix.lower() != ".mp3" and "mp3" not in audit.codecs:
+            rec("review", note="This is already a single non-MP3 file; it can be copied without conversion")
+        else:
+            audit.notes.insert(0, "Converted using your metadata and source chapters")
+            convert()
+    elif CONFIG.bookorbit_handoff and audit.action == "copy":
         if kept_conversion(state, unit) and not reencode:
             log("  already in the output library")
         elif effective_auto_tiers() or force:
@@ -1816,7 +1834,7 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
         log(f"  skipping: {audit.unreadable} unreadable source file(s) - fix the source first")
         rec("review", note=f"{audit.unreadable} unreadable source file(s); not converted")
     elif (CONFIG.bookorbit_handoff and not audit.match.product and not asin_override
-          and not audit.unreadable and audit.confidence == "NONE" and not audit.match.rejected
+          and not audit.unreadable and audit.confidence == "NONE" and (force or not audit.match.rejected)
           and (unit.n_files > 1 or Path(unit.files[0]).suffix.lower() == ".mp3" or "mp3" in audit.codecs)
           and (effective_auto_tiers() or force)):
         try:
@@ -1826,7 +1844,7 @@ def _process_unit(state: State, unit: BookUnit, log, force: bool, manual: bool, 
             state.heartbeat()
             return audit
         albums = {norm(tags["album"]) for tags in source_tags if tags.get("album")}
-        if len(albums) > 1:
+        if len(albums) > 1 and not force:
             rec("review", note="Multiple album titles in this folder; confirm the files belong to one book")
         else:
             audit.local_book = local_book(unit, source_tags[0])

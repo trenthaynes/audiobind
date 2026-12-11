@@ -193,7 +193,8 @@ def wishlist_transition_ok(current: str, new: str) -> bool:
 #: Metadata fields the editor can lock, including the selected edition's ASIN.
 #: A locked field is never overwritten by a rescan, re-check or re-rip; unlocking hands it
 #: back to Audible's catalog.
-LOCKABLE_FIELDS = ("title", "authors", "narrator", "series", "series_index", "asin")
+LOCKABLE_FIELDS = ("title", "authors", "narrator", "series", "series_index",
+                   "publisher", "date", "description", "asin")
 
 #: where a unit's source files live. A library row's ``path`` is relative to LIBRARY_ROOT
 #: (unchanged since 0.1); an ingest row's is ``ingest:`` + its path relative to INGEST_DIR.

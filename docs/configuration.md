@@ -132,6 +132,10 @@ and MP3s use M4B output regardless of `OUTPUT_FORMAT`. Confident catalog matches
 metadata and chapter timings. When no edition is matched or pinned, conversion can use source tags and
 embedded chapters, then one chapter per track as a fallback. Uncertain editions and collections still
 go to review. Start with a small folder and `DRY_RUN=true` to check the result before enabling writes.
+For a book without a suitable Audible edition, save corrections on the Match tab and select
+**Convert with my metadata**. This uses source tags and embedded chapters or one chapter per file.
+It does not retrieve the Audible edition's cover, metadata or chapters. Publisher is also saved
+in metadata.json; MP4 tag support differs between players.
 
 Every book is one file. By default that is an `.m4b`. Set `OUTPUT_FORMAT` (or Settings > Output
 format) to `MP3` for one `.mp3` per book with the chapters, tags and cover embedded, or to
