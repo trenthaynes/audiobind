@@ -29,6 +29,7 @@ from . import hardcover as hardcover_mod
 from . import ipupdate as ipupdate_mod
 from . import overrides as overrides_mod
 from . import overview as overview_mod
+from . import openlibrary
 from . import preset as preset_mod
 from . import series as series_mod
 from . import watcher as watcher_mod
@@ -1839,6 +1840,54 @@ function abSaveMeta(btn) {
       feedback.className = 'ab-fb ab-bad';
       feedback.textContent = 'could not reach the daemon';
     });
+}
+
+function abSearchOpenLibrary(btn) {
+  const panel = btn.closest('.ab-edit');
+  const title = panel.querySelector('[data-field="title"]').value.trim()
+    || panel.querySelector('[data-field="title"]').placeholder;
+  const author = panel.querySelector('[data-field="authors"]').value.trim();
+  const results = panel.querySelector('.ab-ol-results');
+  results.textContent = 'Searching…';
+  fetch('/api/unit', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'openlibrary_search', path:panel.dataset.path, title, author})})
+    .then(r => r.json().then(body => ({ok:r.ok, body})))
+    .then(({ok, body}) => {
+      results.textContent = '';
+      if (!ok) { results.textContent = body.error || 'Search failed'; return; }
+      if (!body.results.length) { results.textContent = 'No results found'; return; }
+      body.results.forEach(item => {
+        const row = document.createElement('div');
+        if (item.cover_id) {
+          const img = document.createElement('img');
+          img.src = '/api/openlibrary-cover?id=' + encodeURIComponent(item.cover_id);
+          img.alt = 'Open Library cover';
+          img.width = 40;
+          row.appendChild(img);
+        }
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = [item.title, item.authors.join('; '), item.date].filter(Boolean).join(' · ');
+        button.onclick = () => {
+          panel.querySelector('[data-field="title"]').value = item.title;
+          panel.querySelector('[data-field="authors"]').value = item.authors.join('; ');
+          panel.querySelector('[data-field="date"]').value = item.date;
+          panel.querySelector('.ab-fb').textContent = 'Book selected. Review the fields, then save metadata.';
+        };
+        row.appendChild(button);
+        if (item.cover_id) {
+          const coverButton = document.createElement('button');
+          coverButton.type = 'button';
+          coverButton.textContent = 'Choose cover only';
+          coverButton.onclick = () => {
+            panel.querySelector('[data-field="openlibrary_cover"]').value = item.cover_id;
+            panel.querySelector('.ab-fb').textContent = 'Cover selected. Save metadata to keep your choice.';
+          };
+          row.appendChild(coverButton);
+        }
+        results.appendChild(row);
+      });
+    }).catch(() => { results.textContent = 'Could not reach AudioBind'; });
 }
 // the lock chips (editor fields and the ASIN row) and the row's lock badge follow the server
 function abSetLockChip(chip, on) {
@@ -8824,8 +8873,11 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
             + field("publisher", "publisher", "")
             + field("date", "publication date", "")
             + field("description", "description", "")
+            + field("openlibrary_cover", "Open Library cover ID (optional)", "")
             + "</div>"
             + series_note_html
+            + '<button type="button" onclick="abSearchOpenLibrary(this)">Search Open Library</button>'
+            + '<div class="ab-ol-results" role="status"></div>'
             + '<div class="ab-editbar">'
             '<button class="ab-save" data-enter onclick="abSaveMeta(this)">Save metadata</button>'
             '<span class="ab-fb" role="status"></span></div></div>'
@@ -10808,6 +10860,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._auth_refused(path):
             return
         params = {k: v[0] for k, v in parse_qs(query, keep_blank_values=True).items()}
+        if path.rstrip("/") == "/api/openlibrary-cover":
+            try:
+                body = openlibrary.cover_bytes(params.get("id", ""))
+            except openlibrary.OpenLibraryError:
+                self._send(404, b"Cover not available", "text/plain")
+                return
+            self._send(200, body, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+            return
         status = params.get("status", "")
         if path.rstrip("/") == "/login":
             if self._setup_pending():
@@ -11006,6 +11066,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200 if works else 400, json.dumps(body).encode(), "application/json")
 
     def _handle_unit_action(self, rel: str, action: str, payload: dict, output_claim=None) -> None:
+        if action == "openlibrary_search":
+            if self.state.get(rel) is None:
+                self._send(404, b'{"error":"Book not found"}', "application/json")
+                return
+            try:
+                results = openlibrary.search(payload.get("title", ""), payload.get("author", ""))
+            except openlibrary.OpenLibraryError as exc:
+                self._send(502, json.dumps({"error": str(exc)}).encode(), "application/json")
+                return
+            self._send(200, json.dumps({"results": results}).encode(), "application/json")
+            return
         if action == "describe":
             # LIBRARY-REDESIGN: the Overview tab shows what the book is about. The catalogue
             # record is already cached for any book that matched, so this is usually no request

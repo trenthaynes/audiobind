@@ -136,6 +136,11 @@ For a book without a suitable Audible edition, save corrections on the Match tab
 **Convert with my metadata**. This uses source tags and embedded chapters or one chapter per file.
 It does not retrieve the Audible edition's cover, metadata or chapters. Publisher is also saved
 in metadata.json; MP4 tag support differs between players.
+Use **Search Open Library** in the metadata editor to review results and select a book or cover.
+The selection is applied to the editor only after you click a result and save it. A chosen cover
+is retrieved by its Open Library cover ID during conversion; clearing that ID removes the selection.
+Open Library work results may represent multiple editions and can have a different cover or year
+from the recording, so review them before saving.
 
 Every book is one file. By default that is an `.m4b`. Set `OUTPUT_FORMAT` (or Settings > Output
 format) to `MP3` for one `.mp3` per book with the chapters, tags and cover embedded, or to

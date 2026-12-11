@@ -928,7 +928,15 @@ def _encode(unit, match, book, work_dir, out_path, log, copy_audio, plan, fmt, p
 
     cover_file = work_dir / "cover.jpg"
     cover_url = "" if CONFIG.bookorbit_handoff and not match.asin else catalog.cover_url(book, match.asin)
-    has_cover = catalog.download(cover_url, str(cover_file))
+    if book.get("openlibrary_cover"):
+        from . import openlibrary
+        try:
+            openlibrary.download_cover(book["openlibrary_cover"], cover_file)
+        except openlibrary.OpenLibraryError as exc:
+            raise RuntimeError(f"Selected Open Library cover could not be loaded: {exc}") from exc
+        has_cover = True
+    else:
+        has_cover = catalog.download(cover_url, str(cover_file))
     log(f"  cover: {'ok' if has_cover else 'not found'}")
 
     temp_out = work_dir / f"output.{fmt}"

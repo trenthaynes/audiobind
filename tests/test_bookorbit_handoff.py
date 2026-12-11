@@ -103,6 +103,24 @@ class BookOrbitHandoffTest(unittest.TestCase):
         self.assertEqual(row.asin, "")
         self.match.assert_not_called()
 
+    def test_selected_open_library_cover_is_embedded(self):
+        source = self.track("book.mp3")
+        unit = BookUnit(str(self.source), "Trial Book", str(self.root),
+                        [Part("Trial Book", [str(source)])], rel_path="cover")
+        self.state.set_overrides(unit.state_key, {"title": "My Book", "openlibrary_cover": "123"})
+        cover = self.root / "cover.jpg"
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1",
+             "-frames:v", "1", "-threads", "1", str(cover)], check=True,
+        )
+        with patch("audiobind.openlibrary.cover_bytes", return_value=cover.read_bytes()) as fetch:
+            pipeline.process_unit(self.state, unit, log=lambda _: None, force=True, manual=True, local_only=True)
+        row = self.state.get(unit.state_key)
+        self.assertEqual(row.status, "converted", row.note)
+        self.assertEqual(Path(row.output).with_name("cover.jpg").read_bytes(), cover.read_bytes())
+        self.assertTrue(pipeline.encode.has_embedded_cover(row.output))
+        fetch.assert_called_once_with("123")
+
     def test_multiple_tracks_merge_and_keep_readable_series_tags(self):
         row = self.publish(self.track("01.m4a"), self.track("02.m4a"))
         self.assertEqual(row.status, "converted", row.note)

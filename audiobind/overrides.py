@@ -14,7 +14,8 @@ from __future__ import annotations
 from copy import deepcopy
 
 #: the fields the panel can edit; "authors" is a list, the rest are plain strings
-FIELDS = ("title", "authors", "narrator", "series", "series_index", "publisher", "date", "description")
+FIELDS = ("title", "authors", "narrator", "series", "series_index", "publisher", "date", "description",
+          "openlibrary_cover")
 #: one field cannot be allowed to become a 4 KB filename
 MAX_LENGTH = 300
 #: several authors or narrators in one input, separated by a semicolon
@@ -48,6 +49,8 @@ def normalise(raw) -> dict:
                 clean["authors"] = names
             continue
         text = str(value if value is not None else "").strip()[:MAX_LENGTH]
+        if field == "openlibrary_cover" and (not text.isascii() or not text.isdigit() or len(text) > 12):
+            continue
         if text:
             clean[field] = text
     return clean
@@ -78,6 +81,8 @@ def apply(book: dict, data: dict) -> dict:
     for field, key in (("publisher", "publisherName"), ("date", "releaseDate"), ("description", "description")):
         if data.get(field):
             merged[key] = data[field]
+    if data.get("openlibrary_cover"):
+        merged["openlibrary_cover"] = data["openlibrary_cover"]
 
     if data.get("series") or data.get("series_index"):
         series = dict(merged.get("seriesPrimary") or {})
@@ -131,4 +136,5 @@ def describe(data: dict) -> dict:
         "publisher": data.get("publisher", ""),
         "date": data.get("date", ""),
         "description": data.get("description", ""),
+        "openlibrary_cover": data.get("openlibrary_cover", ""),
     }
