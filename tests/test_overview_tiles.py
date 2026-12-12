@@ -337,7 +337,7 @@ class TestMarkup(FoldersCase):
         # The naming-template tokens are user-facing examples (the tracker body and the layout
         # preview show them on purpose); anything else in braces is an unexpanded placeholder.
         template_tokens = {"{title}", "{author}", "{series}", "{part}", "{narrator}", "{year}", "{category}",
-                           "{publisher}"}
+                           "{publisher}", "{author_sort}", "{number}", "{number_padded}"}
         for page in (self.render(), self.settings()):
             body = page.split("</style>", 1)[1].split("<script>", 1)[0]
             leftovers = [t for t in re.findall(r"\{[a-z_]+\}", body) if t not in template_tokens]

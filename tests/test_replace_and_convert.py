@@ -74,12 +74,12 @@ class WiringTests(unittest.TestCase):
     def test_replace_travels_from_the_request_to_the_gate(self):
         web_source = (pathlib.Path(web.__file__).parent / "web.py").read_text()
         for needle in ('"set_asin", "replace"', 'replace=action == "replace"',
-                       "reencode=reencode, replace=replace)"):
+                       "reencode=reencode, replace=replace,"):
             self.assertIn(needle, web_source)
         for needle in ("replace: bool = False",
                        "state: State, replace: bool = False",
-                       "claims: provenance.Claims | None = None, replace: bool = False) -> Audit:",
-                       "_process_unit(state, unit, log, force, manual, reencode, claims, replace)",
+                       "claims: provenance.Claims | None = None, replace: bool = False,",
+                       "_process_unit(state, unit, log, force, manual, reencode, claims, replace, local_only)",
                        "_convert_unit(audit, log, cancelled, heartbeat, reencode, at, state, replace)",
                        "replace=replace)"):
             self.assertIn(needle, SOURCE)

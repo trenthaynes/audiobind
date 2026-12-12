@@ -11102,7 +11102,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_unit_action(self, rel: str, action: str, payload: dict, output_claim=None) -> None:
         if action == "openlibrary_search":
             if self.state.get(rel) is None:
-                self._send(404, b'{"error":"Book not found"}', "application/json")
+                self._send(404, b'{"error":"Book not found. Reload the page and try again."}', "application/json")
                 return
             try:
                 results = openlibrary.search(payload.get("title", ""), payload.get("author", ""))
