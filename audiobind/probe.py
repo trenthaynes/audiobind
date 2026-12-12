@@ -100,7 +100,8 @@ def probe_tags(path: str | Path, timeout: int = 30) -> dict[str, str]:
     """The file's embedded text tags (title, album, artist, album_artist, composer, ...).
 
     Keys are lower-cased (FLAC/Vorbis write ``TITLE``, MP4 writes ``title``); container
-    (format) tags win over per-stream ones. {} when ffprobe fails or the file has none.
+    (format) tags win over audio-stream ones. Artwork stream tags are not book metadata.
+    {} when ffprobe fails or the file has none.
     """
     try:
         result = subprocess.run(
@@ -110,7 +111,7 @@ def probe_tags(path: str | Path, timeout: int = 30) -> dict[str, str]:
                 "-v",
                 "error",
                 "-show_entries",
-                "format_tags:stream_tags",
+                "format_tags:stream=codec_type:stream_tags",
                 "-of",
                 "json",
                 str(path),
@@ -123,7 +124,8 @@ def probe_tags(path: str | Path, timeout: int = 30) -> dict[str, str]:
     except (subprocess.SubprocessError, ValueError, OSError):
         return {}
     tags: dict[str, str] = {}
-    sources = [(s or {}).get("tags") or {} for s in (data.get("streams") or [])]
+    sources = [(s or {}).get("tags") or {} for s in (data.get("streams") or [])
+               if (s or {}).get("codec_type") in (None, "audio")]
     sources.append((data.get("format") or {}).get("tags") or {})
     for source in sources:  # later sources (the format) overwrite stream tags
         if not isinstance(source, dict):

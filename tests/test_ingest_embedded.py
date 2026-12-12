@@ -47,6 +47,18 @@ def ffprobe_result(payload):
 
 
 class TestProbeTags(unittest.TestCase):
+    def test_artwork_stream_tags_do_not_become_book_metadata(self):
+        payload = {"streams": [
+            {"codec_type": "audio", "tags": {"artist": "Real Author", "comment": "Real description"}},
+            {"codec_type": "video", "tags": {"title": "Cover", "comment": "Cover (front)"}},
+        ], "format": {"tags": {"title": "Real Book"}}}
+        with mock.patch.object(probe.subprocess, "run", return_value=ffprobe_result(payload)) as run:
+            tags = probe.probe_tags("/x/book.mp3")
+        self.assertEqual(tags, {"artist": "Real Author", "comment": "Real description",
+                                "title": "Real Book"})
+        args = run.call_args.args[0]
+        self.assertIn("stream=codec_type", args[args.index("-show_entries") + 1])
+
     def test_tags_are_lowercased_and_format_wins_over_stream(self):
         payload = {
             "streams": [{"tags": {"TITLE": "Stream Title", "language": "eng"}}],
