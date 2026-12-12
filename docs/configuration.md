@@ -177,6 +177,23 @@ missing.
 
 ## Folder layout
 
+In Settings > Library > Publishing rules, enable **Use custom patterns for new books** to
+set a folder pattern and a filename pattern. Preview shows examples for a series book, a
+standalone, and a series book without a number before anything is saved. The extension is
+added automatically. Supported fields are `{author}`, `{author_sort}`, `{series}`,
+`{number}`, `{number_padded}`, `{title}`, and `{narrator}`. Square brackets make a
+section optional when one of its fields is missing. For example:
+
+```text
+Folder:   {author_sort}/[{series}/][{number_padded} - ]{title}
+Filename: [{number_padded} - ]{title}[ - {narrator}]
+```
+
+The first author's name is reversed as a best-effort default; enter **author sort name**
+in a book's metadata editor to choose another. Custom patterns apply to new publications.
+Previously published books and the existing Audiobookshelf layout tool keep their current
+behavior. Review paths on the destination filesystem before switching a large library.
+
 Books are filed under `OUTPUT_ROOT` the way Audiobookshelf expects:
 
 | Book | Folder |

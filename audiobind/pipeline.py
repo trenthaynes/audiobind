@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import absscan, catalog, catalog_index, encode, hardcover, ingest, library, matching, provenance
+from . import absscan, catalog, catalog_index, encode, hardcover, ingest, library, matching, naming, provenance
 from . import overrides as overrides_mod
 from .config import CONFIG, effective_auto_tiers, effective_val
 from .control import CONTROL, Stopped
@@ -763,7 +763,18 @@ def _convert_unit(audit, log, cancelled, heartbeat, reencode, at, state, replace
         formats = encode.formats_for(effective_val("output_format"))
     # the first format is the book's main file: the unit's output
     if at is None:
-        paths = {fmt: library.m4b_path(series, authors, title, sequence, ext=fmt) for fmt in formats}
+        patterns = state.get_meta("publication_patterns")
+        if isinstance(patterns, dict) and patterns.get("enabled") is True:
+            narrators = [n.get("name") for n in (book.get("narrators") or []) if n.get("name")]
+            if not narrators and match.product:
+                narrators = match.product.narrators
+            author_sort = audit.overrides.get("author_sort") or naming.author_sort_name(authors[0] if authors else "")
+            values = {"author": " & ".join(authors), "author_sort": author_sort,
+                      "series": series, "number": sequence, "title": title, "narrator": " & ".join(narrators)}
+            paths = {fmt: naming.render(patterns["folder"], patterns["filename"], values,
+                                        Path(CONFIG.output_root), fmt) for fmt in formats}
+        else:
+            paths = {fmt: library.m4b_path(series, authors, title, sequence, ext=fmt) for fmt in formats}
     else:
         paths = {fmt: at.with_suffix(f".{fmt}") for fmt in formats}
         # CORE-04b: m4b_path checks each path it builds; a saved anchor's siblings are checked

@@ -15,7 +15,7 @@ from copy import deepcopy
 
 #: the fields the panel can edit; "authors" is a list, the rest are plain strings
 FIELDS = ("title", "authors", "narrator", "series", "series_index", "publisher", "date", "description",
-          "openlibrary_cover")
+          "openlibrary_cover", "author_sort")
 #: one field cannot be allowed to become a 4 KB filename
 MAX_LENGTH = 300
 #: several authors or narrators in one input, separated by a semicolon
@@ -137,4 +137,5 @@ def describe(data: dict) -> dict:
         "date": data.get("date", ""),
         "description": data.get("description", ""),
         "openlibrary_cover": data.get("openlibrary_cover", ""),
+        "author_sort": data.get("author_sort", ""),
     }

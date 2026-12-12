@@ -30,6 +30,7 @@ from . import ipupdate as ipupdate_mod
 from . import overrides as overrides_mod
 from . import overview as overview_mod
 from . import openlibrary
+from . import naming
 from . import preset as preset_mod
 from . import series as series_mod
 from . import watcher as watcher_mod
@@ -2506,6 +2507,21 @@ function abTileDry(btn) {
       fb.className = 'ab-fb ab-ov-result ab-bad';
       fb.textContent = 'Could not reach Audiobind - nothing was changed.';
     });
+}
+function abNaming(action) {
+  const box = document.getElementById('ab-naming');
+  const result = box.querySelector('.ab-naming-result');
+  const folder = box.querySelector('[name="folder"]').value;
+  const filename = box.querySelector('[name="filename"]').value;
+  const enabled = box.querySelector('[name="enabled"]').checked;
+  result.textContent = 'Checking…';
+  fetch('/api/naming', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action, folder, filename, enabled})})
+    .then(r => r.json().then(body => ({ok:r.ok, body})))
+    .then(({ok, body}) => {
+      if (!ok) { result.textContent = body.error || 'Could not check the pattern'; return; }
+      result.textContent = body.examples.join('\\n') + (action === 'save' ? '\\nSaved for new books.' : '');
+    }).catch(() => { result.textContent = 'Could not reach AudioBind'; });
 }
 // ---- Settings tabs: every panel is already in the page, so a tab click only shows another panel. Nothing
 // is reloaded: an unsaved edit in another tab stays as typed and no check runs again. The links stay
@@ -7045,6 +7061,23 @@ def _library_tab(state, books: int, fields: dict[str, str]) -> str:
     """Settings > Library: 1 Output folder, 2 Publishing rules, 3 Scanning, then the Optional group.
     ``fields`` are the existing setting controls (data-setting wrappers), keyed by setting."""
     edit = "Docker &rarr; Audiobind &rarr; Edit"
+    patterns = state.get_meta("publication_patterns")
+    patterns = patterns if isinstance(patterns, dict) else {}
+    folder = _attr(patterns.get("folder") or naming.DEFAULT_FOLDER)
+    filename = _attr(patterns.get("filename") or naming.DEFAULT_FILE)
+    checked = " checked" if patterns.get("enabled") is True else ""
+    naming_fields = (
+        '<div id="ab-naming"><h4>File organization</h4>'
+        f'<label><input type="checkbox" name="enabled"{checked}> Use custom patterns for new books</label>'
+        '<p>Fields: {author}, {author_sort}, {series}, {number}, {number_padded}, {title}, {narrator}. '
+        'Use [brackets] for text that should appear only when its fields are present.</p>'
+        f'<label>Folder pattern <input class="ab-in" name="folder" value="{folder}"></label>'
+        f'<label>Filename pattern <input class="ab-in" name="filename" value="{filename}"></label>'
+        '<p>The file extension is added automatically. Existing books stay where they are.</p>'
+        '<button type="button" onclick="abNaming(\'preview\')">Preview examples</button> '
+        '<button type="button" onclick="abNaming(\'save\')">Save patterns</button>'
+        '<pre class="ab-naming-result" role="status"></pre></div>'
+    )
     bodies = {
         "output": _tile_steps(
             f"In Unraid open {edit} and set <b>Output path</b> to the share your player reads "
@@ -7057,7 +7090,7 @@ def _library_tab(state, books: int, fields: dict[str, str]) -> str:
         ) + _tile_check("library", "Check: write and delete a test file",
                         "Creates one hidden test file and removes it. No book is touched."),
         "publishing": (
-            fields["profile"] + fields["output_format"] + fields["audio_bitrate"]
+            fields["profile"] + fields["output_format"] + fields["audio_bitrate"] + naming_fields
             + _tile_save("ab-tile-publishing-body")
             + '<p class="ab-ov-why">New conversions follow these; books already converted are not '
             "touched.</p>"
@@ -8868,6 +8901,7 @@ def render(state, status: str = "", query: str = "", view_mode: str = "") -> str
                 "; ".join(match_data.get("authors") or ([unit.author] if unit.author else [])),
             )
             + field("narrator", "narrator(s)", "; ".join(match_data.get("narrators") or []))
+            + field("author_sort", "author sort name", "")
             + field("series", "series", base_series)
             + field("series_index", "series index", base_seq)
             + field("publisher", "publisher", "")
@@ -12471,6 +12505,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/account":
             self._handle_account()
+            return
+        if path == "/api/naming":
+            payload = self._read_json()
+            if payload is None:
+                return
+            try:
+                folder = naming.validate(payload.get("folder", ""))
+                filename = naming.validate(payload.get("filename", ""), filename=True)
+                enabled = payload.get("enabled")
+                if not isinstance(enabled, bool) or payload.get("action") not in ("save", "preview"):
+                    raise ValueError("Choose preview or save and specify whether patterns are enabled")
+                examples = []
+                for values in (
+                    {"author": "Alastair Reynolds", "series": "Revelation Space", "number": "2",
+                     "title": "Redemption Ark", "narrator": "John Lee"},
+                    {"author": "T. W. Brown", "title": "A Standalone Book"},
+                    {"author": "Jane Author", "series": "Example Series", "title": "Unnumbered Book"},
+                ):
+                    result = naming.render(folder, filename, values, Path("/preview"), "m4b")
+                    examples.append(str(result.relative_to("/preview")))
+                if payload["action"] == "save":
+                    self.state.set_meta("publication_patterns", {"enabled": enabled, "folder": folder,
+                                                                  "filename": filename})
+                self._send(200, json.dumps({"examples": examples}).encode(), "application/json")
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         # B10: the path segment, never a bare prefix - /api/units is another route's name
         if path == "/api/unit" or path.startswith("/api/unit/"):

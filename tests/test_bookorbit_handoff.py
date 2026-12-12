@@ -69,6 +69,20 @@ class BookOrbitHandoffTest(unittest.TestCase):
         self.match.assert_not_called()
         self.assertEqual(self.publish(source).output, row.output)
 
+    def test_custom_pattern_files_the_published_copy_using_author_sort_override(self):
+        self.state.set_meta("publication_patterns", {
+            "enabled": True,
+            "folder": "{author_sort}/[{series}/][{number} - ]{title}",
+            "filename": "[{number} - ]{title}[ - {narrator}]",
+        })
+        self.state.set_overrides("trial", {"author_sort": "Author, Trial", "narrator": "A Reader"})
+        source = self.track("book.m4b")
+        row = self.publish(source)
+        self.assertEqual(row.status, "converted", row.note)
+        self.assertEqual(Path(row.output).relative_to(CONFIG.output_root).parts,
+                         ("Author, Trial", "Trial Series", "2 - Trial Book", "2 - Trial Book - A Reader.m4b"))
+        self.assertEqual(Path(row.output).read_bytes(), source.read_bytes())
+
     def test_single_mp3_uses_one_chapter_when_there_is_no_catalog_match(self):
         row = self.publish(self.track("book.mp3"))
         self.assertEqual(row.status, "converted", row.note)
